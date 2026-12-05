@@ -1,6 +1,3 @@
-import DateTimePicker, {
-  type DateTimePickerEvent,
-} from '@react-native-community/datetimepicker';
 import { useState } from 'react';
 import {
   Linking,
@@ -13,14 +10,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from '../../design-system/components/Button/Button';
-import { FloatingSheet } from '../../design-system/components/FloatingSheet/FloatingSheet';
 import { ChevronRightIcon } from '../../design-system/components/Icon/Icons';
 import { TopBar } from '../../design-system/components/TopBar/TopBar';
-import {
-  makeStyles,
-  useColors,
-  useTheme,
-} from '../../design-system/theme/ThemeProvider';
+import { makeStyles, useColors } from '../../design-system/theme/ThemeProvider';
 import { controls } from '../../design-system/tokens/controls';
 import { spacing } from '../../design-system/tokens/spacing';
 import {
@@ -29,22 +21,21 @@ import {
 } from '../../design-system/tokens/typography';
 import { useReminders } from './RemindersProvider';
 import { formatReminderTime } from './reminderSettings';
+import { TimePickerSheet } from './TimePickerSheet';
 
-function timeAsDate(hour: number, minute: number): Date {
-  const date = new Date();
-  date.setHours(hour, minute, 0, 0);
-  return date;
+// Some Android skins (Xiaomi, Samsung, Huawei...) stop alarms of apps they
+// consider idle. This opens the list where the user can exempt Ritmo.
+function openBatterySettings() {
+  Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS')
+    .catch(() => Linking.openSettings())
+    .catch(() => {});
 }
 
 export function NotificationsScreen({ onBack }: { onBack: () => void }) {
   const styles = useStyles();
   const colors = useColors();
-  const { scheme } = useTheme();
   const { settings, setEnabled, setTime } = useReminders();
   const [picking, setPicking] = useState(false);
-  const [draft, setDraft] = useState(() =>
-    timeAsDate(settings.hour, settings.minute),
-  );
   const [denied, setDenied] = useState(false);
   const [busy, setBusy] = useState(false);
   const time = formatReminderTime(settings);
@@ -60,15 +51,7 @@ export function NotificationsScreen({ onBack }: { onBack: () => void }) {
   }
 
   function openPicker() {
-    setDraft(timeAsDate(settings.hour, settings.minute));
     setPicking(true);
-  }
-
-  // Android shows the system clock dialog and reports once.
-  function onAndroidChange(event: DateTimePickerEvent, date?: Date) {
-    setPicking(false);
-    if (event.type === 'set' && date)
-      void setTime(date.getHours(), date.getMinutes());
   }
 
   return (
@@ -156,36 +139,34 @@ export function NotificationsScreen({ onBack }: { onBack: () => void }) {
             </Text>
           </View>
         </View>
+
+        {Platform.OS === 'android' && settings.enabled && (
+          <View style={styles.battery}>
+            <Text style={styles.batteryText}>
+              Lembrete atrasando ou não chegando? Alguns celulares economizam
+              bateria pausando apps. Tire o Ritmo da otimização de bateria.
+            </Text>
+            <Pressable
+              onPress={openBatterySettings}
+              accessibilityRole="button"
+              hitSlop={spacing.sm}
+              style={({ pressed }) => pressed && styles.pressed}
+            >
+              <Text style={styles.batteryLink}>Ajustar bateria</Text>
+            </Pressable>
+          </View>
+        )}
       </ScrollView>
 
-      {picking && Platform.OS === 'android' && (
-        <DateTimePicker
-          mode="time"
-          is24Hour
-          value={draft}
-          onChange={onAndroidChange}
+      {picking && (
+        <TimePickerSheet
+          hour={settings.hour}
+          minute={settings.minute}
+          onClose={() => setPicking(false)}
+          onSave={(hour, minute) => {
+            void setTime(hour, minute);
+          }}
         />
-      )}
-      {picking && Platform.OS !== 'android' && (
-        <FloatingSheet title="Horário" onClose={() => setPicking(false)}>
-          <DateTimePicker
-            mode="time"
-            display="spinner"
-            is24Hour
-            value={draft}
-            themeVariant={scheme}
-            onChange={(_event, date) => {
-              if (date) setDraft(date);
-            }}
-          />
-          <Button
-            label="Salvar"
-            onPress={() => {
-              setPicking(false);
-              void setTime(draft.getHours(), draft.getMinutes());
-            }}
-          />
-        </FloatingSheet>
       )}
     </SafeAreaView>
   );
@@ -266,4 +247,12 @@ const useStyles = makeStyles((colors) => ({
     color: colors.ink,
   },
   previewBody: { ...typography.body, color: colors.textSecondary },
+  battery: { gap: spacing.xs, paddingHorizontal: spacing.xs },
+  batteryText: { ...typography.caption, color: colors.textSecondary },
+  batteryLink: {
+    ...typography.label,
+    color: colors.ink,
+    textDecorationLine: 'underline',
+    alignSelf: 'flex-start',
+  },
 }));

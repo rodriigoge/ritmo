@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { AppState } from 'react-native';
 import * as scheduler from './reminderScheduler';
 import {
   DEFAULT_REMINDER,
@@ -55,12 +56,26 @@ export function RemindersProvider({
 
   useEffect(() => {
     service.configureNotifications();
-    const saved = latest.current;
-    void (async () => {
-      if (saved.enabled && (await service.hasPermission()))
-        await service.scheduleDailyReminder(saved.hour, saved.minute);
-    })().catch(() => {});
+    let active = true;
+    // Re-arms the saved reminder. Runs on start and each time the app comes
+    // back to the foreground, so an alarm the system dropped (a force stop,
+    // an aggressive battery saver, a clock or time zone change) is restored
+    // the next time the app is opened.
+    const arm = async () => {
+      const saved = latest.current;
+      if (!saved.enabled || !(await service.hasPermission())) return;
+      // Signed out while asking: the cleanup below already cancelled.
+      if (!active) return;
+      await service.scheduleDailyReminder(saved.hour, saved.minute);
+      if (!active) await service.cancelDailyReminder();
+    };
+    void arm().catch(() => {});
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void arm().catch(() => {});
+    });
     return () => {
+      active = false;
+      subscription.remove();
       void service.cancelDailyReminder();
     };
   }, [service]);

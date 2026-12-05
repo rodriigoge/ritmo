@@ -1,5 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { Text } from 'react-native';
+import {
+  AccessibilityInfo,
+  AppState,
+  Text,
+  type AppStateStatus,
+} from 'react-native';
 import { NotificationsScreen } from '../src/features/reminders/NotificationsScreen';
 import {
   RemindersProvider,
@@ -15,6 +20,10 @@ jest.mock('expo-sqlite/kv-store', () => ({
     getItemSync: (key: string) => mockStore.get(key) ?? null,
     setItemSync: (key: string, value: string) => mockStore.set(key, value),
   },
+}));
+
+jest.mock('expo-haptics', () => ({
+  selectionAsync: jest.fn(async () => {}),
 }));
 
 function fakeScheduler(
@@ -52,7 +61,14 @@ async function renderScreen(service: ReminderScheduler) {
 }
 
 describe('Daily reminder', () => {
-  beforeEach(() => mockStore.clear());
+  beforeEach(() => {
+    mockStore.clear();
+    // Sheets close at once instead of waiting for their exit animation.
+    jest
+      .spyOn(AccessibilityInfo, 'isReduceMotionEnabled')
+      .mockResolvedValue(true);
+  });
+  afterEach(() => jest.restoreAllMocks());
 
   it('starts off at 20:00 and schedules after permission is granted', async () => {
     const service = fakeScheduler();
@@ -131,5 +147,75 @@ describe('Daily reminder', () => {
     mockStore.set('ritmo.reminder', '{"enabled": true, "hour": 99}');
     await renderScreen(fakeScheduler());
     expect(screen.getByText('probe:20:00')).toBeOnTheScreen();
+  });
+
+  it('picks a time with the wheels and saves it', async () => {
+    mockStore.set(
+      'ritmo.reminder',
+      JSON.stringify({ enabled: true, hour: 18, minute: 0 }),
+    );
+    const service = fakeScheduler();
+    await renderScreen(service);
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Horário, 18:00' }),
+    );
+
+    const hours = screen.getByLabelText('Hora');
+    expect(hours.props.accessibilityValue).toEqual({ text: '18' });
+    await fireEvent(hours, 'accessibilityAction', {
+      nativeEvent: { actionName: 'increment' },
+    });
+    await fireEvent(screen.getByLabelText('Minuto'), 'accessibilityAction', {
+      nativeEvent: { actionName: 'decrement' },
+    });
+    // Already at 00: the minute wheel stops at the edge.
+    expect(screen.getByText('Todo dia às 19:00')).toBeOnTheScreen();
+    expect(service.scheduleDailyReminder).toHaveBeenCalledTimes(1);
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Salvar' }));
+    await act(async () => {});
+    expect(service.scheduleDailyReminder).toHaveBeenLastCalledWith(19, 0);
+    expect(screen.getByText('probe:19:00')).toBeOnTheScreen();
+  });
+
+  it('offers common times as one-tap presets', async () => {
+    mockStore.set(
+      'ritmo.reminder',
+      JSON.stringify({ enabled: true, hour: 7, minute: 45 }),
+    );
+    const service = fakeScheduler();
+    await renderScreen(service);
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Horário, 07:45' }),
+    );
+    await fireEvent.press(screen.getByRole('button', { name: 'Usar 21:00' }));
+    expect(screen.getByLabelText('Hora').props.accessibilityValue).toEqual({
+      text: '21',
+    });
+    await fireEvent.press(screen.getByRole('button', { name: 'Salvar' }));
+    await act(async () => {});
+    expect(service.scheduleDailyReminder).toHaveBeenLastCalledWith(21, 0);
+  });
+
+  it('re-arms the reminder when the app returns to the foreground', async () => {
+    mockStore.set(
+      'ritmo.reminder',
+      JSON.stringify({ enabled: true, hour: 18, minute: 0 }),
+    );
+    let listener: ((state: AppStateStatus) => void) | undefined;
+    const spy = jest
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation((_type, handler) => {
+        listener = handler as (state: AppStateStatus) => void;
+        return { remove: jest.fn() } as never;
+      });
+    const service = fakeScheduler();
+    await renderScreen(service);
+    expect(service.scheduleDailyReminder).toHaveBeenCalledTimes(1);
+
+    await act(async () => listener?.('active'));
+    expect(service.scheduleDailyReminder).toHaveBeenCalledTimes(2);
+    expect(service.scheduleDailyReminder).toHaveBeenLastCalledWith(18, 0);
+    spy.mockRestore();
   });
 });
